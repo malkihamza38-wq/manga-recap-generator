@@ -1,0 +1,10 @@
+__pycache__
+*.pyc
+temp/
+output/
+input/
+node_modules
+.next
+.vercel
+web/node_modules
+web/.next
