@@ -5,6 +5,15 @@ import os
 # === API Keys ===
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
+# === AI Provider ===
+# "gemini" pour Google Gemini (nécessite API key)
+# "ollama" pour Ollama local (gratuit, illimité)
+AI_PROVIDER = os.environ.get("AI_PROVIDER", "ollama")
+
+# === Ollama ===
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2-vision")
+
 # === Dossiers ===
 INPUT_DIR = os.path.join(os.path.dirname(__file__), "input")
 OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "output")

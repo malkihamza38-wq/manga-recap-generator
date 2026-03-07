@@ -1,34 +1,113 @@
-"""Étape 2 : Gemini Vision analyse les images manga et génère un script narratif."""
+"""Étape 2 : Analyse les images manga et génère un script narratif."""
 
 import base64
 import json
 import os
-from google import genai
-from google.genai import types
+import requests
 import config
 
 
-def _encode_image(image_path: str) -> types.Part:
-    """Encode une image en Part pour l'API Gemini."""
-    with open(image_path, "rb") as f:
-        data = f.read()
-    return types.Part.from_bytes(data=data, mime_type="image/jpeg")
+# ============================================================
+# OLLAMA PROVIDER
+# ============================================================
 
+def _call_ollama(prompt: str, image_paths: list[str] = None) -> str:
+    """Appelle Ollama API locale avec support vision."""
+    payload = {
+        "model": config.OLLAMA_MODEL,
+        "prompt": prompt,
+        "stream": False,
+    }
+
+    if image_paths:
+        images_b64 = []
+        for path in image_paths:
+            with open(path, "rb") as f:
+                images_b64.append(base64.b64encode(f.read()).decode())
+        payload["images"] = images_b64
+
+    response = requests.post(
+        f"{config.OLLAMA_BASE_URL}/api/generate",
+        json=payload,
+        timeout=300,
+    )
+    response.raise_for_status()
+    return response.json()["response"]
+
+
+# ============================================================
+# GEMINI PROVIDER
+# ============================================================
+
+def _call_gemini(prompt_text: str, image_paths: list[str] = None) -> str:
+    """Appelle l'API Gemini avec support vision."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=config.GEMINI_API_KEY)
+
+    parts = [types.Part.from_text(text=prompt_text)]
+
+    if image_paths:
+        for i, path in enumerate(image_paths):
+            parts.append(types.Part.from_text(text=f"--- Page {i + 1} ---"))
+            with open(path, "rb") as f:
+                data = f.read()
+            parts.append(types.Part.from_bytes(data=data, mime_type="image/jpeg"))
+
+    response = client.models.generate_content(
+        model=config.GEMINI_MODEL,
+        contents=[types.Content(role="user", parts=parts)],
+        config=types.GenerateContentConfig(
+            temperature=0.8,
+            max_output_tokens=65536,
+        ),
+    )
+    return response.text
+
+
+# ============================================================
+# UNIFIED CALL
+# ============================================================
+
+def _call_ai(prompt: str, image_paths: list[str] = None) -> str:
+    """Appelle le provider AI configuré (ollama ou gemini)."""
+    if config.AI_PROVIDER == "ollama":
+        return _call_ollama(prompt, image_paths)
+    else:
+        return _call_gemini(prompt, image_paths)
+
+
+def _parse_json_response(text: str) -> list[dict]:
+    """Parse la réponse JSON, même si entourée de ```json."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1]
+        text = text.rsplit("```", 1)[0]
+
+    # Trouver le JSON array dans la réponse
+    start = text.find("[")
+    end = text.rfind("]") + 1
+    if start >= 0 and end > start:
+        return json.loads(text[start:end])
+
+    return json.loads(text)
+
+
+# ============================================================
+# SCRIPT GENERATION
+# ============================================================
 
 def generate_script(image_paths: list[str]) -> list[dict]:
     """Analyse toutes les images et génère un script narratif complet.
 
-    Envoie toutes les images en un seul appel pour que Gemini
+    Envoie toutes les images en un seul appel pour que le modèle
     comprenne l'histoire dans son ensemble.
 
     Returns:
         Liste de segments : [{"page": 0, "narration": "..."}, ...]
     """
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
-
-    # Construire le prompt avec toutes les images
-    parts = []
-    parts.append(types.Part.from_text(text=f"""{config.NARRATION_STYLE}
+    prompt = f"""{config.NARRATION_STYLE}
 
 Tu reçois {len(image_paths)} pages de manga dans l'ordre.
 Analyse CHAQUE page et génère une narration pour chacune.
@@ -45,31 +124,13 @@ Réponds UNIQUEMENT en JSON valide, format :
   {{"page": 1, "narration": "texte narration page 2..."}},
   ...
 ]
-"""))
+"""
 
-    for i, path in enumerate(image_paths):
-        parts.append(types.Part.from_text(text=f"--- Page {i+1} ---"))
-        parts.append(_encode_image(path))
+    print(f"[SCRIPT] Envoi de {len(image_paths)} images à {config.AI_PROVIDER}...")
 
-    print(f"[SCRIPT] Envoi de {len(image_paths)} images à Gemini Vision...")
+    response_text = _call_ai(prompt, image_paths)
+    segments = _parse_json_response(response_text)
 
-    response = client.models.generate_content(
-        model=config.GEMINI_MODEL,
-        contents=[types.Content(role="user", parts=parts)],
-        config=types.GenerateContentConfig(
-            temperature=0.8,
-            max_output_tokens=65536,
-        ),
-    )
-
-    # Parser le JSON de la réponse
-    text = response.text.strip()
-    # Nettoyer si Gemini entoure de ```json
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1]
-        text = text.rsplit("```", 1)[0]
-
-    segments = json.loads(text)
     print(f"[SCRIPT] {len(segments)} segments narratifs générés.")
 
     # Sauvegarder le script
@@ -84,27 +145,27 @@ Réponds UNIQUEMENT en JSON valide, format :
 def generate_script_batched(image_paths: list[str], batch_size: int = 10) -> list[dict]:
     """Version par lots pour les longs mangas (> 20 pages).
 
-    Évite de dépasser les limites de tokens de Gemini.
+    Évite de dépasser les limites de tokens.
     """
+    # Ollama avec llama3.2-vision supporte 1 image à la fois
+    # On réduit le batch_size pour Ollama
+    if config.AI_PROVIDER == "ollama":
+        batch_size = min(batch_size, 1)
+
     all_segments = []
 
     for start in range(0, len(image_paths), batch_size):
         batch = image_paths[start:start + batch_size]
-        print(f"\n[SCRIPT] Lot {start // batch_size + 1} : pages {start+1}-{start+len(batch)}")
-
-        client = genai.Client(api_key=config.GEMINI_API_KEY)
-
-        parts = []
+        print(f"\n[SCRIPT] Lot {start // batch_size + 1} : pages {start + 1}-{start + len(batch)}")
 
         context = ""
         if all_segments:
-            # Donner le contexte des pages précédentes
             last_narrations = [s["narration"] for s in all_segments[-3:]]
             context = f"\nContexte des pages précédentes :\n" + "\n".join(last_narrations) + "\n"
 
-        parts.append(types.Part.from_text(text=f"""{config.NARRATION_STYLE}
+        prompt = f"""{config.NARRATION_STYLE}
 {context}
-Tu reçois {len(batch)} pages de manga (pages {start+1} à {start+len(batch)}).
+Tu reçois {len(batch)} pages de manga (pages {start + 1} à {start + len(batch)}).
 Analyse CHAQUE page et génère une narration pour chacune.
 
 Réponds en {config.NARRATION_LANGUAGE}.
@@ -115,27 +176,10 @@ Réponds UNIQUEMENT en JSON :
   {{"page": {start}, "narration": "..."}},
   ...
 ]
-"""))
+"""
 
-        for i, path in enumerate(batch):
-            parts.append(types.Part.from_text(text=f"--- Page {start + i + 1} ---"))
-            parts.append(_encode_image(path))
-
-        response = client.models.generate_content(
-            model=config.GEMINI_MODEL,
-            contents=[types.Content(role="user", parts=parts)],
-            config=types.GenerateContentConfig(
-                temperature=0.8,
-                max_output_tokens=4096,
-            ),
-        )
-
-        text = response.text.strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[1]
-            text = text.rsplit("```", 1)[0]
-
-        batch_segments = json.loads(text)
+        response_text = _call_ai(prompt, batch)
+        batch_segments = _parse_json_response(response_text)
         all_segments.extend(batch_segments)
 
     # Sauvegarder
@@ -162,4 +206,4 @@ if __name__ == "__main__":
         segments = generate_script(images)
 
     for s in segments:
-        print(f"\nPage {s['page']+1}: {s['narration']}")
+        print(f"\nPage {s['page'] + 1}: {s['narration']}")

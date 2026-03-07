@@ -1,6 +1,10 @@
 pdf2image
 Pillow
 google-genai
+requests
 kokoro>=0.9
 soundfile
 numpy
+fastapi
+uvicorn[standard]
+python-multipart
