@@ -1,4 +1,4 @@
-"""Serveur FastAPI pour Google Colab — reçoit les jobs depuis Vercel."""
+"""Serveur FastAPI — backend manga recap (déployable sur Render ou en local)."""
 
 import asyncio
 import json
@@ -9,12 +9,14 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from google import genai
 from google.genai import types
 from pdf2image import convert_from_path
@@ -263,14 +265,26 @@ Réponds UNIQUEMENT en JSON valide, format :
         update_job(job_id, status="error", error=str(e))
 
 
-# === ROUTES ===
+# === ROUTES API ===
 
-@app.get("/")
-async def root():
+@app.get("/api/health")
+async def health():
     return {"status": "ok", "service": "manga-recap-worker"}
 
 
-@app.post("/generate")
+# Keep legacy root health check
+@app.get("/api/status/{job_id}")
+async def status(job_id: str):
+    """Retourne le statut d'un job."""
+    if job_id not in jobs:
+        return JSONResponse(status_code=404, content={"error": "Job non trouvé"})
+
+    job = jobs[job_id].copy()
+    job.pop("output_path", None)
+    return job
+
+
+@app.post("/api/generate")
 async def generate(
     pdf: UploadFile = File(...),
     gemini_api_key: str = Form(...),
@@ -284,13 +298,11 @@ async def generate(
     job_dir = f"/tmp/manga_jobs/{job_id}"
     os.makedirs(job_dir, exist_ok=True)
 
-    # Sauvegarder le PDF uploadé
     pdf_path = os.path.join(job_dir, pdf.filename)
     with open(pdf_path, "wb") as f:
         content = await pdf.read()
         f.write(content)
 
-    # Initialiser le job
     jobs[job_id] = {
         "id": job_id,
         "status": "queued",
@@ -302,7 +314,6 @@ async def generate(
         "filename": pdf.filename,
     }
 
-    # Lancer le traitement en arrière-plan
     config = {
         "gemini_api_key": gemini_api_key,
         "language": language,
@@ -318,19 +329,7 @@ async def generate(
     return {"job_id": job_id}
 
 
-@app.get("/status/{job_id}")
-async def status(job_id: str):
-    """Retourne le statut d'un job."""
-    if job_id not in jobs:
-        return JSONResponse(status_code=404, content={"error": "Job non trouvé"})
-
-    job = jobs[job_id].copy()
-    # Ne pas exposer les chemins internes
-    job.pop("output_path", None)
-    return job
-
-
-@app.get("/download/{job_id}")
+@app.get("/api/download/{job_id}")
 async def download(job_id: str):
     """Télécharge la vidéo générée."""
     if job_id not in jobs:
@@ -348,7 +347,7 @@ async def download(job_id: str):
     return FileResponse(output_path, filename=filename, media_type="video/mp4")
 
 
-@app.get("/jobs")
+@app.get("/api/jobs")
 async def list_jobs():
     """Liste tous les jobs."""
     result = []
@@ -357,3 +356,9 @@ async def list_jobs():
         j.pop("output_path", None)
         result.append(j)
     return result
+
+
+# === Serve static frontend (Next.js export) ===
+static_dir = Path(__file__).parent / "static"
+if static_dir.exists():
+    app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")

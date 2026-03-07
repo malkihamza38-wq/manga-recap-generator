@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: manga-recap-generator
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "10000"

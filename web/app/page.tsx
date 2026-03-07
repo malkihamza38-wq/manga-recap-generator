@@ -23,34 +23,29 @@ const STEPS = [
   { num: 4, label: "Vidéo (FFmpeg)" },
 ];
 
+// API base URL: same origin in production, configurable for dev
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+
 export default function Home() {
-  const [workerUrl, setWorkerUrl] = useState("");
-  const [connected, setConnected] = useState(false);
   const [geminiKey, setGeminiKey] = useState("");
   const [language, setLanguage] = useState("fr");
   const [format, setFormat] = useState<"vertical" | "horizontal">("vertical");
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<JobStatus | null>(null);
   const [error, setError] = useState("");
+  const [serverOk, setServerOk] = useState(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Test connexion au worker Colab
-  const testConnection = useCallback(async () => {
-    if (!workerUrl) return;
-    try {
-      const url = workerUrl.replace(/\/$/, "");
-      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      const data = await res.json();
-      if (data.status === "ok") {
-        setConnected(true);
-        setError("");
-      }
-    } catch {
-      setConnected(false);
-      setError("Impossible de se connecter au worker Colab. Vérifie l'URL et que le notebook tourne.");
-    }
-  }, [workerUrl]);
+  // Check server health on mount
+  useEffect(() => {
+    fetch(`${API_BASE}/api/health`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.status === "ok") setServerOk(true);
+      })
+      .catch(() => setServerOk(false));
+  }, []);
 
   // Polling du statut
   useEffect(() => {
@@ -62,10 +57,9 @@ export default function Home() {
       return;
     }
 
-    const url = workerUrl.replace(/\/$/, "");
     pollingRef.current = setInterval(async () => {
       try {
-        const res = await fetch(`${url}/status/${job.id}`);
+        const res = await fetch(`${API_BASE}/api/status/${job.id}`);
         const data = await res.json();
         setJob(data);
       } catch {
@@ -76,14 +70,13 @@ export default function Home() {
     return () => {
       if (pollingRef.current) clearInterval(pollingRef.current);
     };
-  }, [job?.id, job?.status, workerUrl]);
+  }, [job?.id, job?.status]);
 
   // Lancer la génération
   const startGeneration = async () => {
-    if (!file || !geminiKey || !connected) return;
+    if (!file || !geminiKey) return;
     setError("");
 
-    const url = workerUrl.replace(/\/$/, "");
     const formData = new FormData();
     formData.append("pdf", file);
     formData.append("gemini_api_key", geminiKey);
@@ -93,7 +86,7 @@ export default function Home() {
     formData.append("video_height", format === "vertical" ? "1920" : "1080");
 
     try {
-      const res = await fetch(`${url}/generate`, {
+      const res = await fetch(`${API_BASE}/api/generate`, {
         method: "POST",
         body: formData,
       });
@@ -114,8 +107,7 @@ export default function Home() {
   // Télécharger la vidéo
   const downloadVideo = () => {
     if (!job || job.status !== "done") return;
-    const url = workerUrl.replace(/\/$/, "");
-    window.open(`${url}/download/${job.id}`, "_blank");
+    window.open(`${API_BASE}/api/download/${job.id}`, "_blank");
   };
 
   return (
@@ -125,33 +117,15 @@ export default function Home() {
         PDF → Vidéo recap automatique avec IA
       </p>
 
-      {/* Section 1 : Connexion au worker */}
-      <Section title="1. Connecte ton Colab">
-        <p style={{ color: "#888", fontSize: 13, marginBottom: 12 }}>
-          Lance le notebook Colab, copie l'URL ngrok affichée et colle-la ici.
-        </p>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input
-            type="text"
-            placeholder="https://xxxx-xx-xx.ngrok-free.app"
-            value={workerUrl}
-            onChange={(e) => {
-              setWorkerUrl(e.target.value);
-              setConnected(false);
-            }}
-            style={inputStyle}
-          />
-          <button onClick={testConnection} style={btnSecondaryStyle}>
-            Tester
-          </button>
-        </div>
-        {connected && (
-          <Badge color="#22c55e">Connecté au worker Colab</Badge>
-        )}
-      </Section>
+      {/* Status serveur */}
+      {serverOk ? (
+        <Badge color="#22c55e">Serveur connecté</Badge>
+      ) : (
+        <Badge color="#f59e0b">Connexion au serveur...</Badge>
+      )}
 
-      {/* Section 2 : Configuration */}
-      <Section title="2. Configuration">
+      {/* Section 1 : Configuration */}
+      <Section title="1. Configuration">
         <label style={labelStyle}>Clé API Gemini</label>
         <input
           type="password"
@@ -187,8 +161,8 @@ export default function Home() {
         </div>
       </Section>
 
-      {/* Section 3 : Upload + Go */}
-      <Section title="3. Upload et génération">
+      {/* Section 2 : Upload + Go */}
+      <Section title="2. Upload et génération">
         <div
           onClick={() => fileInputRef.current?.click()}
           onDragOver={(e) => e.preventDefault()}
@@ -227,19 +201,19 @@ export default function Home() {
 
         <button
           onClick={startGeneration}
-          disabled={!file || !geminiKey || !connected || (job !== null && job.status !== "done" && job.status !== "error")}
+          disabled={!file || !geminiKey || !serverOk || (job !== null && job.status !== "done" && job.status !== "error")}
           style={{
             ...btnPrimaryStyle,
-            opacity: !file || !geminiKey || !connected ? 0.5 : 1,
+            opacity: !file || !geminiKey || !serverOk ? 0.5 : 1,
           }}
         >
           Générer la vidéo recap
         </button>
       </Section>
 
-      {/* Section 4 : Progression */}
+      {/* Section 3 : Progression */}
       {job && (
-        <Section title="4. Progression">
+        <Section title="3. Progression">
           {/* Steps */}
           <div style={{ display: "flex", gap: 4, marginBottom: 16 }}>
             {STEPS.map((s) => (
@@ -295,7 +269,6 @@ export default function Home() {
             {job.progress > 0 && job.status !== "done" && ` — ${job.progress}%`}
           </p>
 
-          {/* Stats */}
           {job.total_pages && (
             <p style={{ fontSize: 12, color: "#666", margin: "2px 0" }}>
               {job.total_pages} pages
@@ -303,7 +276,6 @@ export default function Home() {
             </p>
           )}
 
-          {/* Erreur */}
           {job.status === "error" && (
             <div style={{ background: "#ef444422", border: "1px solid #ef444444", borderRadius: 8, padding: 12, marginTop: 8 }}>
               <p style={{ color: "#ef4444", margin: 0, fontSize: 13 }}>
@@ -312,7 +284,6 @@ export default function Home() {
             </div>
           )}
 
-          {/* Terminé */}
           {job.status === "done" && (
             <div style={{ background: "#22c55e11", border: "1px solid #22c55e33", borderRadius: 12, padding: 16, marginTop: 12 }}>
               <p style={{ color: "#22c55e", margin: "0 0 8px 0", fontWeight: 600 }}>
@@ -329,7 +300,6 @@ export default function Home() {
         </Section>
       )}
 
-      {/* Erreur globale */}
       {error && (
         <div style={{ background: "#ef444422", border: "1px solid #ef444444", borderRadius: 8, padding: 12, marginTop: 16 }}>
           <p style={{ color: "#ef4444", margin: 0, fontSize: 13 }}>{error}</p>
@@ -355,7 +325,7 @@ function Badge({ color, children }: { color: string; children: React.ReactNode }
     <span
       style={{
         display: "inline-block",
-        marginTop: 8,
+        marginBottom: 16,
         padding: "4px 10px",
         borderRadius: 20,
         fontSize: 12,
@@ -401,15 +371,4 @@ const btnPrimaryStyle: React.CSSProperties = {
   fontSize: 15,
   fontWeight: 600,
   cursor: "pointer",
-};
-
-const btnSecondaryStyle: React.CSSProperties = {
-  padding: "10px 16px",
-  background: "#222",
-  color: "#ededed",
-  border: "1px solid #333",
-  borderRadius: 8,
-  fontSize: 14,
-  cursor: "pointer",
-  whiteSpace: "nowrap",
 };
